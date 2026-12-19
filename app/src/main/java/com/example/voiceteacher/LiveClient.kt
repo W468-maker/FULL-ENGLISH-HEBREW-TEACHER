@@ -23,6 +23,7 @@ class LiveClient(
     private val systemPrompt: String,
     initialHandle: String?,
     greet: Boolean,
+    private val greetText: String,
     private val listener: Listener
 ) {
     interface Listener {
@@ -34,6 +35,8 @@ class LiveClient(
         fun onModelText(text: String)
         fun onTurnComplete()
         fun onFatal(message: String)
+        /** מופעל כש-Gemini קורא לכלי (שמירת מילה, טעות, פרופיל). מחזיר את התשובה לכלי. */
+        fun onToolCall(name: String, args: JSONObject): JSONObject
     }
 
     private val http = OkHttpClient.Builder()
@@ -143,6 +146,7 @@ class LiveClient(
                         .put("silenceDurationMs", silenceMs)
                 )
             )
+            setup.put("tools", Tools.declarations())
             setup.put(
                 "contextWindowCompression",
                 JSONObject().put("slidingWindow", JSONObject())
@@ -170,7 +174,7 @@ class LiveClient(
                     "realtimeInput",
                     JSONObject().put(
                         "text",
-                        "Please greet me warmly in English and ask me one easy question to start our practice."
+                        greetText
                     )
                 )
                 socket?.send(msg.toString())
@@ -186,7 +190,35 @@ class LiveClient(
 
         if (obj.has("goAway")) listener.onStatus("החיבור יתחדש בעוד רגע…")
 
+        obj.optJSONObject("toolCall")?.let { handleToolCall(it) }
+
         obj.optJSONObject("serverContent")?.let { handleServerContent(it) }
+    }
+
+    private fun handleToolCall(tc: JSONObject) {
+        val calls = tc.optJSONArray("functionCalls") ?: return
+        val responses = JSONArray()
+        for (i in 0 until calls.length()) {
+            val c = calls.optJSONObject(i) ?: continue
+            val name = c.optString("name")
+            val result = try {
+                listener.onToolCall(name, c.optJSONObject("args") ?: JSONObject())
+            } catch (e: Exception) {
+                JSONObject().put("error", e.message ?: "failed")
+            }
+            responses.put(
+                JSONObject()
+                    .put("id", c.optString("id"))
+                    .put("name", name)
+                    .put("response", result)
+            )
+        }
+        if (responses.length() == 0) return
+        socket?.send(
+            JSONObject()
+                .put("toolResponse", JSONObject().put("functionResponses", responses))
+                .toString()
+        )
     }
 
     private fun handleServerContent(sc: JSONObject) {
